@@ -1565,6 +1565,18 @@ to resolve the block:
 
 ## `kwt pr`
 
+Use `kwt pr link <pull-request> [workspace-path]` to associate a PR with an
+existing worktree (the path defaults to the current directory). The worktree's
+upstream repository and branch must match the PR source. Linking preserves
+files, commits, Git configuration, and ordinary `kwt open`/session behavior.
+It emits JSON with `status: "linked"` or `"already_linked"`. `pr list` reports
+`linked: true`, `imported: false`, and the workspace; `pr import` reuses it with
+`status: "already_linked"`. Such a result is **not** a protected import:
+`--start-session` returns a `session_start_error` directing callers to `kwt open`,
+and `pr attach` is not used for ordinary links. Conflicting live associations
+are refused. See [linking existing work](pull-requests.md#link-a-pr-to-work-you-already-started)
+for requirements and examples.
+
 `kwt pr list` and `kwt pr import` are the noninteractive, structured boundary
 for pull-request clients. kwt owns provider calls, ref handling, branch and
 workspace naming, normal worktree creation and setup, push configuration,

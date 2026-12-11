@@ -42,6 +42,7 @@ type Service struct {
 	provider          Provider
 	backend           WorkspaceBackend
 	store             Store
+	links             Store
 	projectIdentities []string
 }
 
@@ -99,6 +100,16 @@ func (s *Service) List(ctx context.Context, project Project, state string) ([]Pu
 			s.provenanceSourceMatches(record, prs[i]) {
 			if workspace, live := matchingProvenanceWorkspace(paths, record); live {
 				prs[i].Imported = true
+				prs[i].Workspace = &workspace
+			}
+		}
+		if !prs[i].Imported {
+			workspace, linked, linkErr := s.linkedWorkspace(ctx, project, prs[i], paths)
+			if linkErr != nil {
+				return nil, linkErr
+			}
+			if linked {
+				prs[i].Linked = true
 				prs[i].Workspace = &workspace
 			}
 		}
@@ -170,6 +181,12 @@ func (s *Service) Import(ctx context.Context, project Project, selector string) 
 		byPath := make(map[string]Workspace, len(workspaces))
 		for _, workspace := range workspaces {
 			byPath[utils.CanonicalPath(workspace.Path)] = workspace
+		}
+		if workspace, linked, linkErr := s.linkedWorkspace(ctx, project, pr, byPath); linkErr != nil {
+			return linkErr
+		} else if linked {
+			result = linkedResult(pr, project, workspace)
+			return nil
 		}
 		if currentBranch := s.importBranchFromState(
 			records,

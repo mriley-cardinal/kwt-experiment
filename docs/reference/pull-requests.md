@@ -39,6 +39,47 @@ workspaces. The protected command rechecks the live worktree and its recorded
 project before it creates or repairs the isolated session: a protected tmux
 session, or with `workspace.backend = "herdr-core"` a Core terminal.
 
+## Link a PR to work you already started
+
+If you created a worktree, wrote code, pushed its branch, and then opened a PR,
+link that existing checkout instead of importing a second one:
+
+```sh
+kwt pr link 17 /path/to/existing-worktree --project github.com/acme/widget
+# Or from the worktree root:
+kwt pr link 17
+```
+
+The optional path defaults to the current directory. PR numbers, GitHub URLs,
+and the opaque IDs returned by `pr list` use the same selectors as `pr import`.
+The path must be a live linked Git worktree of the selected project, not the
+primary checkout. Its branch must have exactly one remote upstream whose
+repository and branch match the PR source. A different local branch name is
+fine; a detached checkout or missing/mismatched upstream is refused. For a fork
+PR, the upstream must identify the fork, not the base repository.
+
+Linking does not fetch, check out, reset, push, change Git configuration, run
+setup, or touch uncommitted files. It only records metadata (including the
+worktree's durable generation). Links live in `pull-request-links.json` beside
+`pull-requests.json`, separately from protected-import provenance. A reused
+path, changed worktree generation, or different checked-out branch does not
+inherit the link.
+
+`pr link` emits JSON with `status: "linked"`, or `"already_linked"` when repeated
+for the same association. `pr list` then reports `linked: true`, `imported: false`, and the existing
+`workspace`. `pr import` returns that workspace with
+`status: "already_linked"` instead of creating another checkout.
+
+**Linked worktrees remain ordinary workspaces.** Continue using `kwt open`, not
+`kwt pr attach`; linking neither moves nor restarts existing sessions. For a
+linked result, `pr import --start-session` does not start a protected session
+and returns a `session_start_error` directing you to `kwt open`. Protected
+socket/Core endpoint guarantees below apply to imported workspaces, not linked
+ones. Linked PR responses report `tmux_attach_mode: "none"` because PR discovery
+does not resolve ordinary session endpoints; use `kwt open` to open them. An already imported PR/workspace or an association conflicting with
+another live worktree/PR is refused; linking never silently replaces a live
+association.
+
 ## Working with `gh stack`
 
 An import initially checks out a generated local branch, such as
@@ -113,7 +154,8 @@ before creating the worktree. A changed or replaced project returns the
 retryable `registration_changed` error without importing anything. The two
 flags are an all-or-nothing contract; ordinary interactive use may omit both.
 
-Every successful import response includes `tmux_attach_mode: "protected"`.
+Every successful import response, except an `already_linked` ordinary-worktree
+result described above, includes `tmux_attach_mode: "protected"`.
 When repository identity verifies the session name, it also includes the
 deterministic `tmux_socket_name`. A protected result with no socket is protected
 but unresolved: it is not the default tmux server, and clients must not attach
