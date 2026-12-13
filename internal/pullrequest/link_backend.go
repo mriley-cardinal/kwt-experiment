@@ -44,14 +44,14 @@ func (b *GitBackend) WithLinkWorkspace(ctx context.Context, path string, pr Pull
 				return NewError(CodeConflict, "configure the worktree branch upstream before linking", false, err)
 			}
 			remoteName := strings.TrimSpace(string(remote))
-			if remoteName == "" || remoteName == "." || strings.ContainsAny(remoteName, "\r\n") {
+			if remoteName == "" || remoteName == "." || strings.HasPrefix(remoteName, "-") || strings.ContainsAny(remoteName, "\r\n") {
 				return NewError(CodeConflict, "workspace needs one remote upstream", false, nil)
 			}
 			merge, err := scope.RunGit(ctx, entry.Path, "config", "--get-all", "branch."+entry.Branch+".merge")
 			if err != nil || strings.TrimSpace(string(merge)) != "refs/heads/"+pr.Source.Name {
 				return NewError(CodeConflict, "workspace upstream branch does not match the pull request source", false, err)
 			}
-			remoteURL, err := scope.RunGit(ctx, entry.Path, "remote", "get-url", remoteName)
+			remoteURL, err := scope.RunGit(ctx, entry.Path, "remote", "get-url", "--", remoteName)
 			if err != nil {
 				return err
 			}

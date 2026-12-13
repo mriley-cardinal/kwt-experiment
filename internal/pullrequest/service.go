@@ -93,6 +93,10 @@ func (s *Service) List(ctx context.Context, project Project, state string) ([]Pu
 	}); err != nil {
 		return nil, NewError(CodeWorkspaceCreation, "failed to read pull-request provenance", false, err)
 	}
+	linkRecords, err := s.loadLinks(ctx)
+	if err != nil {
+		return nil, err
+	}
 	for i := range prs {
 		prs[i].Source.IsFork = !EqualRepositoryIdentity(prs[i].Source.Repository.Identity, prs[i].Repository.Identity)
 		_, record, ok := s.findProvenance(records, prs[i])
@@ -104,11 +108,7 @@ func (s *Service) List(ctx context.Context, project Project, state string) ([]Pu
 			}
 		}
 		if !prs[i].Imported {
-			workspace, linked, linkErr := s.linkedWorkspace(ctx, project, prs[i], paths)
-			if linkErr != nil {
-				return nil, linkErr
-			}
-			if linked {
+			if workspace, linked := s.linkedWorkspaceFromRecords(linkRecords, project, prs[i], paths); linked {
 				prs[i].Linked = true
 				prs[i].Workspace = &workspace
 			}

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -35,12 +36,15 @@ func runPRLink(cmd *cobra.Command, args []string) error {
 	if err := prLinkArgs(cmd, args); err != nil {
 		return err
 	}
-	if _, err := pullrequest.ParseSelectorNumber(args[0]); err != nil {
+	number, err := pullrequest.ParseSelectorNumber(args[0])
+	if err != nil {
 		return writePRError(cmd, err)
 	}
-	path, err := os.Getwd()
+	var path string
 	if len(args) == 2 {
 		path, err = filepath.Abs(args[1])
+	} else {
+		path, err = os.Getwd()
 	}
 	if err != nil {
 		return writePRError(cmd, err)
@@ -81,7 +85,7 @@ func runPRLink(cmd *cobra.Command, args []string) error {
 	var result pullrequest.ImportResult
 	err = guard.run(ctx, func() error {
 		var linkErr error
-		result, linkErr = linker.Link(ctx, project, args[0], path)
+		result, linkErr = linker.Link(ctx, project, fmt.Sprintf("%d", number), path)
 		return linkErr
 	})
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 )
 
@@ -102,7 +103,7 @@ func TestLinkRejectsConflictsAndVerificationFailure(t *testing.T) {
 }
 
 func TestGitBackendLinkVerifiesSourceAndPreservesCheckout(t *testing.T) {
-	for _, scenario := range []string{"matching", "fork", "wrong repository", "wrong branch", "missing upstream", "detached", "replacement"} {
+	for _, scenario := range []string{"matching", "fork", "wrong repository", "wrong branch", "missing upstream", "dash remote", "detached", "replacement"} {
 		t.Run(scenario, func(t *testing.T) {
 			repo, backend := newBackendRepo(t)
 			path := filepath.Join(t.TempDir(), "existing")
@@ -119,6 +120,8 @@ func TestGitBackendLinkVerifiesSourceAndPreservesCheckout(t *testing.T) {
 				runGit(t, repo, "config", "branch.local-name.merge", "refs/heads/unrelated")
 			case "missing upstream":
 				runGit(t, repo, "config", "--unset", "branch.local-name.remote")
+			case "dash remote":
+				runGit(t, repo, "config", "branch.local-name.remote", "--push")
 			case "detached":
 				runGit(t, path, "checkout", "--detach")
 			case "replacement":
@@ -143,6 +146,11 @@ func TestGitBackendLinkVerifiesSourceAndPreservesCheckout(t *testing.T) {
 				assert.True(t, called)
 			} else {
 				require.Error(t, err)
+				if scenario == "dash remote" {
+					var typed *Error
+					require.ErrorAs(t, err, &typed)
+					assert.Equal(t, CodeConflict, typed.Code)
+				}
 				assert.False(t, called)
 			}
 			data, readErr := os.ReadFile(dirty)
@@ -174,7 +182,7 @@ func TestLinkPersistsAcrossServiceRestartWithoutCreatingImport(t *testing.T) {
 	result, err = newService().Import(t.Context(), testProject(), "42")
 	require.NoError(t, err)
 	assert.Equal(t, ImportLinked, result.Status)
-	assert.Equal(t, filepath.Clean(path), filepath.Clean(filepath.FromSlash(result.Workspace.Path)))
+	assert.Equal(t, utils.CanonicalPath(path), utils.CanonicalPath(filepath.FromSlash(result.Workspace.Path)))
 	assert.Equal(t, generation, result.Workspace.Generation)
 	assert.Equal(t, models.TmuxAttachNone, result.Workspace.TmuxAttachMode)
 	assert.NoFileExists(t, filepath.Join(home, "imports.json"))
@@ -214,4 +222,62 @@ func TestLinkDoesNotFollowReusedPathsOrChangedSources(t *testing.T) {
 			assert.Nil(t, prs[0].Workspace)
 		})
 	}
+}
+
+func TestLinkReplacesStaleOtherPRLinkWhenBranchChanged(t *testing.T) {
+	pr1 := testPR(41, false)
+	pr2 := testPR(42, false)
+	pr2.Source.Name = "feature/second"
+	ws := Workspace{Repository: testProject().Identity, Path: "/worktrees/feature", Branch: "feat-1", Generation: "one"}
+	backend := &linkBackend{fakeWorkspaceBackend: newFakeBackend()}
+	backend.workspaces = []Workspace{ws}
+	links := newMemoryStore()
+	svc := newTestService(&fakeProvider{prs: []PullRequest{pr1, pr2}}, backend, newMemoryStore()).WithLinkStore(links)
+
+	_, err := svc.Link(t.Context(), testProject(), "41", ws.Path)
+	require.NoError(t, err)
+
+	// Reuse the same worktree for a different branch and open a new PR.
+	backend.workspaces[0].Branch = "feat-2"
+	result, err := svc.Link(t.Context(), testProject(), "42", ws.Path)
+	require.NoError(t, err)
+	assert.Equal(t, LinkCreated, result.Status)
+	assert.Equal(t, "feat-2", result.Workspace.Branch)
+	_, staleExists := links.records[pr1.ID]
+	assert.False(t, staleExists, "stale link for previous branch should be cleared")
+}
+
+func TestLinkRejectsInaccessibleHead(t *testing.T) {
+	pr := testPR(42, true)
+	pr.Source.Repository.Identity = ""
+	ws := Workspace{Repository: testProject().Identity, Path: "/worktrees/feature", Branch: "feature", Generation: "one"}
+	backend := &linkBackend{fakeWorkspaceBackend: newFakeBackend()}
+	backend.workspaces = []Workspace{ws}
+	svc := newTestService(&fakeProvider{prs: []PullRequest{pr}}, backend, newMemoryStore()).WithLinkStore(newMemoryStore())
+
+	_, err := svc.Link(t.Context(), testProject(), "42", ws.Path)
+	require.Error(t, err)
+	var typed *Error
+	require.ErrorAs(t, err, &typed)
+	assert.Equal(t, CodeInaccessibleHead, typed.Code)
+}
+
+type countingLinkStore struct {
+	*memoryStore
+	views int
+}
+
+func (s *countingLinkStore) View(ctx context.Context, fn func(map[string]Provenance) error) error {
+	s.views++
+	return s.memoryStore.View(ctx, fn)
+}
+
+func TestListReadsLinkStoreOnceAcrossMultiplePRs(t *testing.T) {
+	prs := []PullRequest{testPR(1, false), testPR(2, false), testPR(3, false)}
+	links := &countingLinkStore{memoryStore: newMemoryStore()}
+	svc := newTestService(&fakeProvider{prs: prs}, newFakeBackend(), newMemoryStore()).WithLinkStore(links)
+
+	_, err := svc.List(t.Context(), testProject(), "open")
+	require.NoError(t, err)
+	assert.Equal(t, 1, links.views)
 }

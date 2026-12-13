@@ -3,6 +3,7 @@ package pullrequest
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
@@ -41,6 +42,9 @@ func (s *Service) Link(ctx context.Context, project Project, selector, path stri
 	}
 	if !EqualRepositoryIdentity(pr.Repository.Identity, repository.Identity) {
 		return result, NewError(CodeRepositoryMismatch, "pull request belongs to a different repository", false, nil)
+	}
+	if strings.TrimSpace(pr.Source.Repository.Identity) == "" || strings.TrimSpace(pr.Source.Name) == "" {
+		return result, NewError(CodeInaccessibleHead, "pull-request head repository or branch is unavailable", false, nil)
 	}
 	backend, ok := s.backend.(LinkWorkspaceBackend)
 	if !ok || s.links == nil {
@@ -83,9 +87,12 @@ func (s *Service) Link(ctx context.Context, project Project, selector, path stri
 						s.provenanceSourceMatches(record, pr)
 					delete(records, key)
 				}
-				for _, record := range records {
+				for otherKey, record := range records {
 					if utils.CanonicalPath(record.Workspace.Path) == utils.CanonicalPath(ws.Path) && record.Workspace.Generation == ws.Generation {
-						return NewError(CodeConflict, "workspace is already linked to another pull request", false, nil)
+						if record.Workspace.Branch == ws.Branch {
+							return NewError(CodeConflict, "workspace is already linked to another pull request", false, nil)
+						}
+						delete(records, otherKey)
 					}
 				}
 				records[pr.ID] = Provenance{PullRequestID: pr.ID, Provider: pr.Provider, Repository: pr.Repository.Identity,
@@ -130,19 +137,38 @@ func linkedResult(pr PullRequest, project Project, ws Workspace) ImportResult {
 	return result
 }
 
-func (s *Service) linkedWorkspace(ctx context.Context, project Project, pr PullRequest, paths map[string]Workspace) (ws Workspace, found bool, err error) {
+func (s *Service) loadLinks(ctx context.Context) (map[string]Provenance, error) {
 	if s.links == nil {
-		return ws, false, nil
+		return nil, nil
 	}
-	err = s.links.View(ctx, func(records map[string]Provenance) error {
-		_, record, ok := s.findProvenance(records, pr)
-		if ok && s.sameProjectClone(record, project) && s.provenanceSourceMatches(record, pr) {
-			ws, found = matchingLinkedWorkspace(paths, record)
+	records := make(map[string]Provenance)
+	if err := s.links.View(ctx, func(current map[string]Provenance) error {
+		for key, record := range current {
+			records[key] = record
 		}
 		return nil
-	})
-	if err != nil {
-		return Workspace{}, false, fmt.Errorf("read pull-request links: %w", err)
+	}); err != nil {
+		return nil, fmt.Errorf("read pull-request links: %w", err)
 	}
+	return records, nil
+}
+
+func (s *Service) linkedWorkspaceFromRecords(records map[string]Provenance, project Project, pr PullRequest, paths map[string]Workspace) (Workspace, bool) {
+	if len(records) == 0 {
+		return Workspace{}, false
+	}
+	_, record, ok := s.findProvenance(records, pr)
+	if ok && s.sameProjectClone(record, project) && s.provenanceSourceMatches(record, pr) {
+		return matchingLinkedWorkspace(paths, record)
+	}
+	return Workspace{}, false
+}
+
+func (s *Service) linkedWorkspace(ctx context.Context, project Project, pr PullRequest, paths map[string]Workspace) (Workspace, bool, error) {
+	records, err := s.loadLinks(ctx)
+	if err != nil {
+		return Workspace{}, false, err
+	}
+	ws, found := s.linkedWorkspaceFromRecords(records, project, pr, paths)
 	return ws, found, nil
 }
