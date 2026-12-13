@@ -42,6 +42,7 @@ type Service struct {
 	provider          Provider
 	backend           WorkspaceBackend
 	store             Store
+	links             Store
 	projectIdentities []string
 }
 
@@ -92,6 +93,10 @@ func (s *Service) List(ctx context.Context, project Project, state string) ([]Pu
 	}); err != nil {
 		return nil, NewError(CodeWorkspaceCreation, "failed to read pull-request provenance", false, err)
 	}
+	linkRecords, err := s.loadLinks(ctx)
+	if err != nil {
+		return nil, err
+	}
 	for i := range prs {
 		prs[i].Source.IsFork = !EqualRepositoryIdentity(prs[i].Source.Repository.Identity, prs[i].Repository.Identity)
 		_, record, ok := s.findProvenance(records, prs[i])
@@ -99,6 +104,12 @@ func (s *Service) List(ctx context.Context, project Project, state string) ([]Pu
 			s.provenanceSourceMatches(record, prs[i]) {
 			if workspace, live := matchingProvenanceWorkspace(paths, record); live {
 				prs[i].Imported = true
+				prs[i].Workspace = &workspace
+			}
+		}
+		if !prs[i].Imported {
+			if workspace, linked := s.linkedWorkspaceFromRecords(linkRecords, project, prs[i], paths); linked {
+				prs[i].Linked = true
 				prs[i].Workspace = &workspace
 			}
 		}
@@ -170,6 +181,12 @@ func (s *Service) Import(ctx context.Context, project Project, selector string) 
 		byPath := make(map[string]Workspace, len(workspaces))
 		for _, workspace := range workspaces {
 			byPath[utils.CanonicalPath(workspace.Path)] = workspace
+		}
+		if workspace, linked, linkErr := s.linkedWorkspace(ctx, project, pr, byPath); linkErr != nil {
+			return linkErr
+		} else if linked {
+			result = linkedResult(pr, project, workspace)
+			return nil
 		}
 		if currentBranch := s.importBranchFromState(
 			records,
